@@ -1,3 +1,4 @@
+require('dotenv').config();
 const express = require('express');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
@@ -5,14 +6,14 @@ const qrcode = require('qrcode-terminal');
 const app = express();
 app.use(express.json());
 
-// 1. Semaforo di stato
+// 1. State flag
 let isBotReady = false;
 
-// 2. Configurazione del Client per Ubuntu ARM via Snap
+// 2. Client configuration for Ubuntu ARM via Snap
 const client = new Client({
     authStrategy: new LocalAuth(),
     puppeteer: {
-        executablePath: '/usr/bin/chromium-browser', // Usiamo il browser appena installato
+        executablePath: '/usr/bin/chromium-browser', // Using the newly installed browser
         args: [
             '--no-sandbox',
             '--disable-setuid-sandbox',
@@ -25,90 +26,91 @@ const client = new Client({
     }
 });
 
-// 3. Generazione del QR Code
+// 3. QR Code generation
 client.on('qr', qr => {
     qrcode.generate(qr, { small: true });
-    console.log('📱 Scansiona questo QR Code con WhatsApp dal tuo telefono!');
+    console.log('📱 Scan this QR Code with WhatsApp from your phone!');
 });
 
-// 4. Bot Pronto
+// 4. Bot Ready
 client.on('ready', () => {
     isBotReady = true;
-    console.log('✅ Bot di RanKING Padel connesso e pronto!');
+    console.log('✅ RanKING Padel Bot connected and ready!');
 });
 
-// 5. Gestione disconnessione e reset semaforo
+// 5. Disconnection handling and state reset
 client.on('disconnected', (reason) => {
     isBotReady = false;
-    console.log('❌ Bot disconnesso o sessione invalidata:', reason);
+    console.log('❌ Bot disconnected or session invalidated:', reason);
 });
 
-// 6. Utility per leggere l'ID del gruppo
+// 6. Utility to read the group ID
 client.on('message', message => {
-    console.log(`Messaggio da: ${message.from} | Testo: ${message.body}`);
+    console.log(`Message from: ${message.from} | Text: ${message.body}`);
 });
 
 client.initialize();
 
 app.post('/api/notify', async (req, res) => {
-    // --- BLOCCO DEL SEMAFORO ---
+    // --- STATE BLOCK ---
     if (!isBotReady) {
-        console.log('⏳ Richiesta bloccata: il bot non è ancora pronto.');
-        return res.status(503).send({ error: 'Il bot si sta ancora avviando o attende la scansione del QR code.' });
+        console.log('⏳ Request blocked: the bot is not ready yet.');
+        return res.status(503).send({ error: 'The bot is still starting or waiting for the QR code scan.' });
     }
 
-    // CONTROLLO DI SICUREZZA
+    // SECURITY CHECK
     const authHeader = req.headers['authorization'];
-    const SECRET_TOKEN = 'a352d865690e7d348eb4a71f86aa0c715b418db9a29f962c32b2a8ff7089fd51';
+    const SECRET_TOKEN = process.env.WHATSAPP_BOT_SECRET;
+    console.log(SECRET_TOKEN);
 
     if (authHeader !== `Bearer ${SECRET_TOKEN}`) {
-        console.log('⛔ Tentativo di accesso bloccato');
-        return res.status(401).send({ error: 'Non autorizzato' });
+        console.log('⛔ Access attempt blocked');
+        return res.status(401).send({ error: 'Unauthorized' });
     }
 
     const { groupId, message } = req.body;
 
     if (!groupId || !message) {
-        return res.status(400).send({ error: 'Mancano groupId o message' });
+        return res.status(400).send({ error: 'Missing groupId or message' });
     }
 
-    // Normalizziamo l'input in un array per gestire trasparentemente sia stringhe singole che array
+    // Normalize input into an array to transparently handle both single strings and arrays
     const targetGroups = Array.isArray(groupId) ? groupId : [groupId];
     const results = [];
 
     try {
-        // Ciclo for classico per mantenere l'esecuzione sequenziale e rispettare i timer
+        // Classic for loop to keep execution sequential and respect timers
         for (let i = 0; i < targetGroups.length; i++) {
             const currentGroupId = targetGroups[i];
-		console.log(`🔍 DEBUG ID [${i}]:`, JSON.stringify(currentGroupId), `| Tipo:`, typeof currentGroupId, `| Lunghezza:`, currentGroupId.length);
-            
+                console.log(`🔍 DEBUG ID [${i}]:`, JSON.stringify(currentGroupId), `| Type:`, typeof currentGroupId, `| Length:`, currentGroupId.length);
+
             try {
                 await client.sendMessage(currentGroupId, message);
-                console.log(`✅ Notifica inviata al gruppo: ${currentGroupId}`);
+                console.log(`✅ Notification sent to group: ${currentGroupId}`);
                 results.push({ groupId: currentGroupId, status: 'success' });
             } catch (err) {
-                console.error(`❌ Errore invio al gruppo ${currentGroupId}:`, err);
+                console.error(`❌ Error sending to group ${currentGroupId}:`, err);
                 results.push({ groupId: currentGroupId, status: 'error', error: err.message });
             }
 
-            // Inseriamo il Jitter (ritardo casuale anti-ban) solo se NON siamo all'ultimo elemento
+            // Insert Jitter (random anti-ban delay) only if we are NOT at the last element
             if (i < targetGroups.length - 1) {
-                const jitterMs = Math.floor(Math.random() * 3000) + 2000; // Tra 2 e 5 secondi
-                console.log(`⏳ Attesa di ${jitterMs}ms per bypassare l'antispam...`);
+                const jitterMs = Math.floor(Math.random() * 5000) + 10000; // Between 10 and 15 seconds
+                console.log(`⏳ Waiting ${jitterMs}ms to bypass antispam...`);
                 await new Promise(resolve => setTimeout(resolve, jitterMs));
             }
         }
 
-        // Restituiamo un 200 OK con i dettagli, utile per far loggare a Supabase se qualche gruppo è fallito
+        // Return a 200 OK with details, useful for logging in Supabase if any group failed
         res.status(200).send({ success: true, results });
 
     } catch (error) {
-        console.error('💥 Errore critico nel gestore delle notifiche:', error);
-        res.status(500).send({ error: 'Errore interno del bot' });
+        console.error('💥 Critical error in the notification handler:', error);
+        res.status(500).send({ error: 'Internal bot error' });
     }
 });
 
 const PORT = 3000;
 app.listen(PORT, () => {
-    console.log(`🚀 Server Express in ascolto sulla porta ${PORT}`);
+    console.log(`🚀 Express server listening on port ${PORT}`);
 });
